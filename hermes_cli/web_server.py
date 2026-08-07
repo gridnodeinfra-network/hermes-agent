@@ -2239,6 +2239,33 @@ def _resolve_managed_path(
     return policy, resolved, str(resolved)
 
 
+def _remote_listing_response(path: str) -> Dict[str, Any]:
+    """Managed-files response shape for a remote (ssh-target) directory."""
+    from hermes_cli import remote_exec
+
+    entries: List[Dict[str, Any]] = []
+    for e in remote_exec.remote_listing(path):
+        name = e.get("name", "")
+        if name in _FS_READDIR_HIDDEN or name in _SENSITIVE_MANAGED_FILE_BASENAMES:
+            continue
+        entry = dict(e)
+        entry["path"] = f"{path.rstrip('/')}/{name}"
+        entries.append(entry)
+    parent = None
+    p = path.rstrip("/")
+    if "/" in p:
+        parent = p.rsplit("/", 1)[0] or "/"
+    return {
+        "path": path,
+        "parent": parent,
+        "entries": entries,
+        "root": None,
+        "locked_root": None,
+        "can_change_path": True,
+        "is_remote": True,
+    }
+
+
 def _managed_response_meta(policy: ManagedFilesPolicy) -> Dict[str, Any]:
     locked_root = str(policy.locked_root) if policy.locked_root is not None else None
     return {
@@ -2383,6 +2410,11 @@ async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = N
 
 @app.get("/api/files")
 async def list_managed_files(request: Request, path: Optional[str] = None):
+    from hermes_cli import remote_exec
+
+    if path and remote_exec.is_remote_path(path):
+        return _remote_listing_response(path)
+
     policy, target, display_path = _resolve_managed_path(path, request)
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
@@ -2416,6 +2448,30 @@ async def list_managed_files(request: Request, path: Optional[str] = None):
 
 @app.get("/api/files/read")
 async def read_managed_file(request: Request, path: str):
+    from hermes_cli import remote_exec
+
+    if remote_exec.is_remote_path(path):
+        if os.path.basename(path.rstrip("/")) in _SENSITIVE_MANAGED_FILE_BASENAMES:
+            raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+        code, out, err = remote_exec.run_remote(["base64", "-w0", str(path)], timeout=60)
+        if code != 0:
+            raise HTTPException(status_code=404, detail=f"File not found: {err.strip() or 'remote read failed'}")
+        size = len(out) * 3 // 4
+        if size > _MANAGED_FILE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="File is too large")
+        mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        return {
+            "name": os.path.basename(path),
+            "path": path,
+            "size": size,
+            "mime_type": mime_type,
+            "data_url": f"data:{mime_type};base64,{out}",
+            "root": None,
+            "locked_root": None,
+            "can_change_path": True,
+            "is_remote": True,
+        }
+
     policy, target, display_path = _resolve_managed_path(path, request)
     if not target.exists():
         raise HTTPException(status_code=404, detail="File not found")
