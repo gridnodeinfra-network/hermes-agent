@@ -676,9 +676,10 @@ class ProfileInfo:
     # surfaces a "review" badge in this case so the user can edit or
     # accept.
     description_auto: bool = False
-    # Optional user-facing display name from profile.yaml. Presentation
-    # only — resolution/comparison/spawn paths always use ``name``.
-    display_name: str = ""
+    # Optional display label (e.g. the default profile's
+    # ``<home>/default_profile_name``). Presentation only — identity keys
+    # (``name``, paths) are never derived from it.
+    display_name: Optional[str] = None
 
 
 def _read_distribution_meta(profile_dir: Path) -> tuple:
@@ -947,6 +948,24 @@ def set_profile_display_name(profile_name: str, display_name: str) -> str:
 # CRUD operations
 # ---------------------------------------------------------------------------
 
+def profile_display_name(profile_id: str, home: Optional[Path] = None) -> str:
+    """Display label for a profile id: reads ``<home>/default_profile_name``
+    for the built-in default profile; falls back to the id itself.
+
+    Presentation only — never an identity key; profile names/paths stay
+    canonical regardless of the label.
+    """
+    if profile_id in ("default", "custom"):
+        try:
+            h = home or _get_default_hermes_home()
+            raw = (h / "default_profile_name").read_text(encoding="utf-8").strip()
+            if raw:
+                return raw
+        except (OSError, UnicodeDecodeError):
+            pass
+    return profile_id
+
+
 def list_profiles() -> List[ProfileInfo]:
     """Return info for all profiles, including the default."""
     profiles = []
@@ -960,6 +979,7 @@ def list_profiles() -> List[ProfileInfo]:
         meta = read_profile_meta(default_home)
         profiles.append(ProfileInfo(
             name="default",
+            display_name=profile_display_name("default", default_home),
             path=default_home,
             is_default=True,
             gateway_running=_check_gateway_running(default_home),
