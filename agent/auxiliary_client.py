@@ -3610,6 +3610,46 @@ def _try_custom_endpoint() -> Tuple[Optional[Any], Optional[str]]:
     return _fallback_client, model
 
 
+def _build_minimax_oauth_aux_client(model: str) -> Tuple[Optional[Any], Optional[str]]:
+    """Build an Anthropic-compatible auxiliary client for MiniMax OAuth.
+
+    MiniMax's ``api.minimax.io/anthropic`` endpoint speaks the Anthropic
+    Messages wire and accepts image blocks (MiniMax-M3 is vision-capable per
+    models.dev). The token provider mints a fresh OAuth access token per
+    call so long auxiliary sessions survive MiniMax's short token lifetime.
+
+    Returns ``(None, None)`` when the user is not authenticated with MiniMax
+    OAuth or the model was omitted.
+    """
+    if not model:
+        logger.warning(
+            "Auxiliary client: minimax-oauth requested without a model; "
+            "pass model explicitly (auxiliary.<task>.model in config.yaml)."
+        )
+        return None, None
+    try:
+        from hermes_cli.auth import resolve_minimax_oauth_runtime_credentials
+
+        creds = resolve_minimax_oauth_runtime_credentials(as_token_provider=True)
+        token = creds["api_key"]
+        base_url = str(creds.get("base_url") or "").rstrip("/")
+    except Exception as exc:
+        logger.debug("Auxiliary client: MiniMax OAuth unavailable: %s", exc)
+        return None, None
+    if not base_url:
+        base_url = "https://api.minimax.io/anthropic"
+    try:
+        from agent.anthropic_adapter import build_anthropic_client
+
+        real_client = build_anthropic_client(token, base_url)
+    except ImportError:
+        return None, None
+    return (
+        AnthropicAuxiliaryClient(real_client, model, token, base_url, is_oauth=True),
+        model,
+    )
+
+
 def _build_xai_oauth_aux_client(model: str) -> Tuple[Optional[Any], Optional[str]]:
     """Build a CodexAuxiliaryClient for an xAI Grok OAuth-authenticated session.
 
@@ -6343,6 +6383,24 @@ def resolve_provider_client(
             logger.warning(
                 "resolve_provider_client: xai-oauth requested but no xAI "
                 "OAuth token found (run: hermes model -> xAI Grok OAuth — SuperGrok / Premium+)"
+            )
+            return None, None
+        final_model = _normalize_resolved_model(model or default, provider)
+        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
+                else (client, final_model))
+
+    # ── MiniMax OAuth (device code → Anthropic-compatible endpoint) ──────
+    # Without this branch, a minimax-oauth auxiliary request falls into the
+    # generic ``oauth_external`` arm below and returns ``(None, None)`` —
+    # silently disabling auxiliary vision (and other aux tasks) for users
+    # whose only vision-capable credentials are MiniMax OAuth. Mirrors the
+    # xai-oauth arm above.
+    if provider == "minimax-oauth":
+        client, default = _build_minimax_oauth_aux_client(model)
+        if client is None:
+            logger.warning(
+                "resolve_provider_client: minimax-oauth requested but no "
+                "MiniMax OAuth token found (run: hermes model -> MiniMax (OAuth))"
             )
             return None, None
         final_model = _normalize_resolved_model(model or default, provider)

@@ -1626,13 +1626,28 @@ async def vision_analyze_tool(
 def check_vision_requirements() -> bool:
     """Check if the configured runtime vision path can resolve a client.
 
-    Mirrors the fallback chain that ``call_llm(task="vision")`` actually uses
-    at runtime: first the explicit ``auxiliary.vision.provider`` (if any),
-    and if that fails, the auto chain (main provider → openrouter → nous).
-    Without the auto-fallback step the tool would disappear from the model's
-    tool list whenever the explicit provider name was unresolvable, even
-    when the auto chain would have served the request (issue #31179).
+    Two supported paths:
+
+    1. Native fast path — the active main model is natively vision-capable
+       (image routing resolves to ``native`` and the provider either accepts
+       media in tool results or models.dev reports ``supports_vision``).
+       ``vision_analyze`` then attaches the image to the main model directly
+       and needs NO auxiliary client. The gate must not hide the tool in
+       this state (its own schema documents the native path).
+
+    2. Auxiliary path — mirrors the fallback chain that
+       ``call_llm(task="vision")`` actually uses at runtime: first the
+       explicit ``auxiliary.vision.provider`` (if any), and if that fails,
+       the auto chain (main provider → openrouter → nous). Without the
+       auto-fallback step the tool would disappear from the model's tool
+       list whenever the explicit provider name was unresolvable, even
+       when the auto chain would have served the request (issue #31179).
     """
+    try:
+        if _should_use_native_vision_fast_path():
+            return True
+    except Exception:
+        pass
     try:
         from agent.auxiliary_client import aux_probe_mode, resolve_vision_provider_client
     except ImportError:
