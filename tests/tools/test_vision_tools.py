@@ -525,6 +525,43 @@ class TestVisionRequirements:
         assert check_vision_requirements() is True
 
 
+class TestVisionRequirementsNativePath:
+    """check_vision_requirements must keep vision_analyze visible on the
+    native fast path and fall back to the aux chain otherwise."""
+
+    def test_native_fast_path_keeps_tool_visible(self, monkeypatch):
+        import tools.vision_tools as vt
+
+        monkeypatch.setattr(vt, "_should_use_native_vision_fast_path", lambda: True)
+        assert vt.check_vision_requirements() is True
+
+    def test_native_path_off_and_aux_unresolved_hides_tool(self, monkeypatch):
+        import agent.auxiliary_client as aux
+        import tools.vision_tools as vt
+
+        monkeypatch.setattr(vt, "_should_use_native_vision_fast_path", lambda: False)
+        monkeypatch.setattr(
+            aux, "resolve_vision_provider_client", lambda *a, **k: ("minimax-oauth", None, None)
+        )
+        assert vt.check_vision_requirements() is False
+
+    def test_native_check_exception_falls_back_to_aux(self, monkeypatch):
+        import agent.auxiliary_client as aux
+        import tools.vision_tools as vt
+
+        def _boom():
+            raise RuntimeError("routing exploded")
+
+        monkeypatch.setattr(vt, "_should_use_native_vision_fast_path", _boom)
+        fake_client = object()
+        monkeypatch.setattr(
+            aux,
+            "resolve_vision_provider_client",
+            lambda *a, **k: ("minimax-oauth", fake_client, "MiniMax-M3"),
+        )
+        assert vt.check_vision_requirements() is True
+
+
 # ---------------------------------------------------------------------------
 # Local path forms: tilde expansion and file:// URIs
 # ---------------------------------------------------------------------------
