@@ -4343,26 +4343,60 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 text=True, encoding="utf-8", errors="replace",
             )
             if pull_result.returncode != 0:
-                # ff-only failed — local and remote have diverged (e.g. upstream
-                # force-pushed or rebase).  Since local changes are already
-                # stashed, reset to match the remote exactly.
-                print(
-                    "  ⚠ Fast-forward not possible (history diverged), resetting to match remote..."
-                )
-                reset_result = subprocess.run(
-                    git_cmd + ["reset", "--hard", f"origin/{branch}"],
+                # ff-only failed — local and remote have diverged. Preserve
+                # intentional NEXUS lineage commits (refs/nexus/vision-bridge)
+                # by rebasing them onto the remote instead of destroying them.
+                # The legacy hard reset is kept only for checkouts with no
+                # lineage ref (genuine forks).
+                lineage_check = subprocess.run(
+                    git_cmd + ["rev-parse", "--verify", "-q", "refs/nexus/vision-bridge"],
                     cwd=_m().PROJECT_ROOT,
                     capture_output=True,
-                    text=True, encoding="utf-8", errors="replace",
                 )
-                if reset_result.returncode != 0:
-                    print(f"✗ Failed to reset to origin/{branch}.")
-                    if reset_result.stderr.strip():
-                        print(f"  {reset_result.stderr.strip()}")
+                if lineage_check.returncode == 0:
+                    sync_script = Path.home() / ".hermes" / "scripts" / "nexus-sync.sh"
+                    if not sync_script.exists():
+                        print(
+                            "  ✗ NEXUS lineage present but nexus-sync script missing; "
+                            "refusing to hard-reset (preserve your commits manually)."
+                        )
+                        sys.exit(1)
                     print(
-                        f"  Try manually: git fetch origin && git reset --hard origin/{branch}"
+                        "  ℹ Fast-forward not possible — NEXUS lineage present; "
+                        "rebasing lineage onto upstream (nexus-sync)..."
                     )
-                    sys.exit(1)
+                    sync_result = subprocess.run(
+                        [str(sync_script)],
+                        cwd=_m().PROJECT_ROOT,
+                        capture_output=True,
+                        text=True, encoding="utf-8", errors="replace",
+                    )
+                    if sync_result.returncode != 0:
+                        print("✗ Lineage convergence failed.")
+                        if sync_result.stderr.strip():
+                            print(f"  {sync_result.stderr.strip()}")
+                        print("  See /tmp/nexus-sync.log for details.")
+                        sys.exit(1)
+                    print("  ✓ Lineage rebased onto upstream; update continuing.")
+                else:
+                    print(
+                        "  ⚠ Fast-forward not possible (history diverged, no NEXUS "
+                        "lineage), resetting to match remote..."
+                    )
+                    reset_result = subprocess.run(
+                        git_cmd + ["reset", "--hard", f"origin/{branch}"],
+                        cwd=_m().PROJECT_ROOT,
+                        capture_output=True,
+                        text=True, encoding="utf-8", errors="replace",
+                    )
+                    if reset_result.returncode != 0:
+                        print(f"✗ Failed to reset to origin/{branch}.")
+                        if reset_result.stderr.strip():
+                            print(f"  {reset_result.stderr.strip()}")
+                        print(
+                            f"  Try manually: git fetch origin && git reset --hard origin/{branch}"
+                        )
+                        sys.exit(1)
 
             # Post-pull syntax guard: validate critical-path files actually
             # parse before declaring the update successful. If a bad commit
