@@ -40,6 +40,11 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
     credential prompt from ``fetch``/``push``/``pull`` could never be answered
     — it would just hang the request until the timeout. Failing fast surfaces
     the real auth error in the toast instead."""
+    from hermes_cli import remote_exec
+
+    if remote_exec.is_remote_path(cwd):
+        return remote_exec.run_remote(["git", *args], cwd=cwd, timeout=timeout)
+
     try:
         proc = subprocess.run(
             ["git", *args],
@@ -69,6 +74,11 @@ def _git_ok(cwd: str, args: list[str]) -> None:
 
 
 def _is_dir(cwd: str) -> bool:
+    from hermes_cli import remote_exec
+
+    if remote_exec.is_remote_path(cwd):
+        code, _, _ = remote_exec.run_remote(["test", "-d", str(cwd)])
+        return code == 0
     try:
         return Path(cwd).is_dir()
     except OSError:
