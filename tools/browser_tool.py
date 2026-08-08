@@ -439,14 +439,38 @@ def _format_browser_timeout_error(
     return "\n".join(parts)
 
 
+def _get_aux_model(cfg_key: str, env_var: str) -> Optional[str]:
+    """Resolve an auxiliary model name, config-first.
+
+    Prefer ``auxiliary.<cfg_key>.model`` from config.yaml (live config, so a
+    running gateway picks up config changes without stale env overrides), then
+    fall back to the legacy ``AUXILIARY_*_MODEL`` env var for env-only
+    installs. Mirrors the #57651 pattern used by vision_analyze; closes the
+    browser-side gap of upstream issue #14693 (tool-layer env vars defeating
+    config.yaml auxiliary routing).
+    """
+    try:
+        from hermes_cli.config import load_config
+
+        _cfg = load_config()
+        _model = cfg_get(_cfg, "auxiliary", cfg_key, "model")
+        if _model:
+            return str(_model).strip() or None
+    except Exception:
+        pass
+
+    return os.getenv(env_var, "").strip() or None
+
+
 def _get_vision_model() -> Optional[str]:
     """Model for browser_vision (screenshot analysis — multimodal)."""
-    return os.getenv("AUXILIARY_VISION_MODEL", "").strip() or None
+    return _get_aux_model("vision", "AUXILIARY_VISION_MODEL")
 
 
 def _get_extraction_model() -> Optional[str]:
     """Model for page snapshot text summarization — same as web_extract."""
-    return os.getenv("AUXILIARY_WEB_EXTRACT_MODEL", "").strip() or None
+    return _get_aux_model("web_extract", "AUXILIARY_WEB_EXTRACT_MODEL")
+
 
 
 def _resolve_cdp_override(cdp_url: str) -> str:
