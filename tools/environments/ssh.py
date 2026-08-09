@@ -86,8 +86,14 @@ class SSHEnvironment(BaseEnvironment):
             bulk_upload_fn=self._ssh_bulk_upload,
             bulk_download_fn=self._ssh_bulk_download,
         )
-        self._sync_manager.sync(force=True)
-
+        # Lazy sync: do NOT force a full .hermes upload here. A forced sync at
+        # environment-creation time put the entire 796-file / ~58MB tree on the
+        # critical path of every fresh process (system-prompt build -> env
+        # probe -> sync) before the first model call — 70-250s of SSH tunnel
+        # transfer for a PONG. Synchronization is still fully preserved: the
+        # rate-limited incremental sync runs in _before_execute() before every
+        # actual terminal command (keeping the remote's .hermes current for
+        # execution), and cleanup() still performs the required sync-back.
         self.init_session()
 
     def _build_ssh_command(self, extra_args: list | None = None) -> list:
