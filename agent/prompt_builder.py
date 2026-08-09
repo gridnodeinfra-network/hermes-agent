@@ -1256,7 +1256,15 @@ def _probe_remote_backend(env_type: str) -> str | None:
             "\"$(uname -r 2>/dev/null || echo unknown)\" "
             "\"$HOME\" \"$(pwd)\" \"$(whoami 2>/dev/null || id -un 2>/dev/null || echo unknown)\""
         )
-        result = env.execute(probe_cmd, timeout=4)
+        # Probe via the raw shell path WITHOUT file sync: execute() fires
+        # _before_execute() -> FileSyncManager.sync(), pushing the whole
+        # .hermes tree to the remote on every fresh process just to answer
+        # a read-only connectivity probe (uname/pwd/whoami). That put a
+        # 25-250s SSH-tunnel upload on the system-prompt critical path
+        # before the first model call. The probe needs no synced files.
+        # Real terminal commands still get the incremental sync via
+        # execute() -> _before_execute(); cleanup() still syncs back.
+        result = env.execute(probe_cmd, timeout=4, _skip_file_sync=True)
         if result.get("returncode") != 0:
             logger.debug("Backend probe returned non-zero: %r", result)
             _BACKEND_PROBE_CACHE[cache_key] = ""
