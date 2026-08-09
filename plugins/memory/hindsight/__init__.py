@@ -1262,6 +1262,58 @@ class HindsightMemoryProvider(MemoryProvider):
                 self._client = Hindsight(**kwargs)
         return self._client
 
+    def _apply_bank_mission(self) -> None:
+        """Push configured bank missions to the live bank via the official
+        Banks API (idempotent). The plugin has always READ bank_mission /
+        bank_retain_mission from hindsight/config.json but never APPLIED them
+        to the server, even though the official plugin README documents
+        "Applied via Banks API". The official hindsight-client exposes
+        update_bank_config(reflect_mission=..., retain_mission=...) for
+        exactly this. This sync makes the profile's hindsight/config.json
+        authoritative: missions configured there land on the live bank so
+        extraction (retain_mission) and reflect framing (reflect_mission)
+        actually steer behavior.
+
+        Fire-and-forget: any failure is logged and swallowed — a mission-sync
+        hiccup must never block session start or retain/recall.
+        """
+        if not self._bank_retain_mission and not self._bank_mission:
+            return
+        try:
+            client = self._get_client()
+            if client is None:
+                logger.debug("Mission sync skipped: no Hindsight client")
+                return
+            bank_id = self._bank_id or "hermes"
+            try:
+                live = client.get_bank_config(bank_id)
+                live_retain = None
+                live_reflect = None
+                if isinstance(live, dict):
+                    live_retain = live.get("retain_mission")
+                    live_reflect = live.get("reflect_mission")
+            except Exception:
+                # Bank may not exist yet; update_bank_config will create-on-
+                # update per the official client semantics.
+                live_retain = live_reflect = None
+
+            updates = {}
+            if self._bank_retain_mission and self._bank_retain_mission != live_retain:
+                updates["retain_mission"] = self._bank_retain_mission
+            if self._bank_mission and self._bank_mission != live_reflect:
+                updates["reflect_mission"] = self._bank_mission
+            if not updates:
+                return
+
+            client.update_bank_config(bank_id, **updates)
+            logger.info(
+                "Hindsight mission sync: bank=%s applied %s",
+                bank_id,
+                ", ".join(sorted(updates)),
+            )
+        except Exception as exc:  # noqa: BLE001 - never block init
+            logger.warning("Hindsight mission sync failed (non-fatal): %s", exc)
+
     def _run_sync(self, coro):
         """Schedule *coro* on the shared loop using the configured timeout."""
         return _run_sync(coro, timeout=self._timeout)
@@ -1670,6 +1722,8 @@ class HindsightMemoryProvider(MemoryProvider):
         # Bank options
         self._bank_mission = self._config.get("bank_mission", "")
         self._bank_retain_mission = self._config.get("bank_retain_mission") or None
+
+        self._apply_bank_mission()
 
         # Tags
         self._retain_tags = _normalize_retain_tags(
