@@ -979,7 +979,6 @@ def list_profiles() -> List[ProfileInfo]:
         meta = read_profile_meta(default_home)
         profiles.append(ProfileInfo(
             name="default",
-            display_name=profile_display_name("default", default_home),
             path=default_home,
             is_default=True,
             gateway_running=_check_gateway_running(default_home),
