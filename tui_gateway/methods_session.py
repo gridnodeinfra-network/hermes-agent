@@ -27,11 +27,43 @@ def _(rid, params: dict) -> dict:
     # workspace (see _ensure_session_db_row); otherwise it lands in "No
     # workspace" instead of whatever folder the desktop launched in.
     raw_cwd = str(params.get("cwd") or "").strip()
-    try:
-        explicit_cwd = bool(raw_cwd) and os.path.isdir(os.path.abspath(os.path.expanduser(raw_cwd)))
-    except Exception:
+    backend = _effective_terminal_backend()
+
+    gateway_home = (os.environ.get("HERMES_HOME") or "").strip().rstrip("/")
+    stale_gateway_cwd = (
+        backend != "local"
+        and bool(raw_cwd)
+        and bool(gateway_home)
+        and raw_cwd.rstrip("/") == gateway_home
+    )
+
+    if stale_gateway_cwd:
+        # Desktop can retain the gateway's own HERMES_HOME as its workspace
+        # while terminal execution belongs to a remote backend. Do not send
+        # that gateway-local path to the SSH worker.
         explicit_cwd = False
-    resolved_cwd = _completion_cwd(params)
+        resolved_cwd = _terminal_task_cwd(None)
+
+    elif raw_cwd and backend != "local":
+        # A genuine client-chosen cwd on a non-local backend belongs to the
+        # backend filesystem. Preserve it verbatim.
+        explicit_cwd = True
+        resolved_cwd = raw_cwd
+
+    elif not raw_cwd and backend != "local":
+        # No explicit Desktop workspace: seed the session from the configured
+        # remote terminal cwd rather than the gateway process cwd.
+        explicit_cwd = False
+        resolved_cwd = _terminal_task_cwd(None)
+
+    else:
+        try:
+            explicit_cwd = bool(raw_cwd) and os.path.isdir(
+                os.path.abspath(os.path.expanduser(raw_cwd))
+            )
+        except Exception:
+            explicit_cwd = False
+        resolved_cwd = _completion_cwd(params)
     source = _resolve_session_source(str(params.get("source") or "").strip() or None)
     _enable_gateway_prompts()
 

@@ -18,6 +18,13 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Non-local backends whose cwd lives on a different filesystem than this
+# process. Remote paths must not be validated against the gateway filesystem.
+_REMOTE_TERMINAL_BACKENDS = frozenset({
+    "docker", "singularity", "modal", "daytona", "ssh",
+    "vercel_sandbox", "managed_modal",
+})
+
 _UNSET: Any = object()
 
 _SESSION_CWD: ContextVar = ContextVar("HERMES_SESSION_CWD", default=_UNSET)
@@ -58,18 +65,31 @@ def _session_cwd_override() -> str:
 
 
 def resolve_agent_cwd() -> Path:
+    remote = (
+        (os.environ.get("TERMINAL_ENV") or "").strip().lower()
+        in _REMOTE_TERMINAL_BACKENDS
+    )
+
     override = _session_cwd_override()
     if override:
+        if remote:
+            logger.debug("cwd validation skipped for remote backend: %s", override)
+            return Path(override)
         p = Path(override).expanduser()
         if p.is_dir():
             return p
         logger.warning("configured working directory does not exist: %s", override)
+
     raw = os.environ.get("TERMINAL_CWD", "").strip()
     if raw:
+        if remote:
+            logger.debug("cwd validation skipped for remote backend: %s", raw)
+            return Path(raw)
         p = Path(raw).expanduser()
         if p.is_dir():
             return p
         logger.warning("TERMINAL_CWD does not exist: %s", raw)
+
     return Path(os.getcwd())
 
 
